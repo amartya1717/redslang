@@ -1,0 +1,77 @@
+# schedule_dual_test.rsl
+# Tests both default (inferred) and explicit SCHEDULE() priority assignment.
+#
+# Structure:
+#   DefaultTask   — no SCHEDULE(), no SETTINGS — pure opcode-class defaults
+#   ExplicitRTP   — SCHEDULE(RTP, 2ms)  — everything forced REALTIME
+#   ExplicitLP    — SCHEDULE(LP, 500ms) — everything forced LOW
+#   MixedExp      — SETTINGS sets MP default; one task overrides to RTP
+#
+# What to verify in disassembly:
+#   DefaultTask   → SRC=inferred, priorities match opcode class
+#   ExplicitRTP   → SRC=explicit, all nodes REALTIME 2ms
+#   ExplicitLP    → SRC=explicit, all nodes LOW 500ms
+#   run_experiment nodes → SRC=settings (DEFAULT_PRIORITY: MP)
+#   OverrideTrial → SRC=explicit (overrides the MP default)
+
+RUN_EXP:
+
+  SETTINGS
+    DEFAULT_PRIORITY: MP
+    LOG_RESOLUTION: MICROSECOND
+    DISPLAY_MODE: STANDARD
+  ENDSETTINGS
+
+  Set subject_id to T001
+  Set trial_count to 0
+  Set pass_count to 0
+
+  RUN DefaultTask
+  RUN ExplicitRTP
+  RUN ExplicitLP
+  RUN OverrideTrial
+
+ENDRUN_EXP
+
+# ── Task 1: No SCHEDULE — opcode defaults apply ───────────────────────────────
+TASK DefaultTask:
+  Note "DefaultTask: no SCHEDULE — opcode class rules"
+  Set trial_count to trial_count + 1
+  Show image 'default_stim.png' for 500ms
+  Send trigger 20
+  Wait 1000ms
+  Log trial_count
+  Export as CSV to 'default_results.csv'
+ENDTASK
+
+# ── Task 2: SCHEDULE(RTP, 2ms) — entire task forced REALTIME ─────────────────
+TASK ExplicitRTP:
+  SCHEDULE(RTP, 2ms)
+  Note "ExplicitRTP: all instructions REALTIME 2ms"
+  Set trial_count to trial_count + 1
+  Show image 'rtp_stim.png' for 500ms
+  Send trigger 30
+  Start device 'pump1' WITH volume: 1ml
+  Wait 500ms
+  Stop device 'pump1'
+  Send trigger 31
+  Log trial_count
+ENDTASK
+
+# ── Task 3: SCHEDULE(LP, 500ms) — entire task LOW priority ───────────────────
+TASK ExplicitLP:
+  SCHEDULE(LP, 500ms)
+  Note "ExplicitLP: all instructions LOW 500ms soft deadline"
+  Export as CSV to 'lp_results.csv'
+  Log pass_count
+ENDTASK
+
+# ── Task 4: Overrides SETTINGS MP default with RTP ───────────────────────────
+TASK OverrideTrial:
+  SCHEDULE(RTP, 2ms)
+  Note "OverrideTrial: overrides SETTINGS MP default to RTP"
+  Send trigger 99
+  Show image 'final_stim.png' for 200ms
+  Measure from 'eeg1' save as pass_count
+  Log pass_count
+ENDTASK

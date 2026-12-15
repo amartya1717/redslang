@@ -1,0 +1,574 @@
+================================================================================
+  REDSLANG DISPLAY ARCHITECTURE
+  Version: 1.0 — Design Specification
+================================================================================
+
+
+────────────────────────────────────────────────────────────────────────────────
+1. CORE PRINCIPLE
+────────────────────────────────────────────────────────────────────────────────
+
+  The display system is a SLAVE to the BAIR static scheduler.
+  It never owns timing. The scheduler dispatches display commands.
+  The display lane executes them and reports actual onset timestamps
+  back to the TSV log.
+
+  The GPU is pre-loaded before the experiment starts.
+  At runtime, a display command is a handle lookup + blit.
+  No disk IO, no decode, no upload — sub-millisecond.
+
+
+────────────────────────────────────────────────────────────────────────────────
+2. END TO END PIPELINE
+────────────────────────────────────────────────────────────────────────────────
+
+  RSL SOURCE FILE
+       │
+       │  researcher writes experiment as readable protocol
+       │  SETTINGS block declares display behaviour
+       │  SHOW / PLAY / WAIT FOR syntax declares stimuli
+       │
+       ▼
+  AWIP LAYER 1 — DETECTION
+       │
+       │  detects all display syntax units
+       │  detects SETTINGS keys for display configuration
+       │  passes structured units downstream
+       │
+       ▼
+  BAIR SCHEDULER — PLANNING
+       │
+       │  assigns display units to DISPLAY lane
+       │  runs pre-load pass: scans all blocks for unique assets
+       │  builds PRELOAD_MANIFEST (all images + audio in one inventory)
+       │  detects coupled pairs: SHOW ... TRIGGER N
+       │  warns if high-cost display op inside tight RTP deadline
+       │
+       ▼
+  BYTECODE .rslc
+       │
+       │  Block 0: PRELOAD_MANIFEST (auto-generated, not in RSL source)
+       │    lists every asset to load into GPU before experiment starts
+       │  Block N+: experiment blocks with display opcodes
+       │    each display instruction carries: asset handle, duration,
+       │    coupled trigger value, priority, deadline, schedule source
+       │
+       ▼
+  C RUNTIME
+       │
+       │  reads has_display flag from bytecode header
+       │  if YES: initialises SDL2 window + renderer
+       │  runs preload sequence (see Section 4)
+       │  starts 4 threads (see Section 3)
+       │  executes experiment blocks
+       │
+       ▼
+  TSV LOG
+       │
+       │  every frame flip recorded with actual timestamp
+       │  flip_us = real stimulus onset (use this for ERP analysis)
+       │  scheduled_us = when BAIR dispatched the command
+       │  offset_us = flip - scheduled (latency record per trial)
+
+
+────────────────────────────────────────────────────────────────────────────────
+3. THREAD MODEL
+────────────────────────────────────────────────────────────────────────────────
+
+  Four threads, each on a dedicated CPU core:
+
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  P-CORE 0        HARDWARE LANE        TIME_CRITICAL priority    │
+  │                                                                 │
+  │  owns:   TTL triggers, serial device commands                   │
+  │  wakes:  scheduled dispatch OR vsync flip signal                │
+  │  never:  GPU, disk, network                                     │
+  │  timing: RTP = 2ms hard deadline                                │
+  └─────────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  P-CORE 1        DISPLAY LANE         HIGHEST priority          │
+  │                                                                 │
+  │  owns:   SDL2 window, renderer, asset registry, frame loop      │
+  │  wakes:  display command in queue OR SDL input event            │
+  │  on flip: records timestamp, signals HARDWARE if coupled        │
+  │  timing: HP = 16ms (one vsync frame)                            │
+  └─────────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  P-CORE 2        COMPUTE LANE         NORMAL priority           │
+  │                                                                 │
+  │  owns:   variable evaluation, conditionals, loop control        │
+  │  timing: MP = 100ms                                             │
+  └─────────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  E-CORE          IO LANE              BELOW_NORMAL priority     │
+  │                                                                 │
+  │  owns:   TSV writes, CSV writes, terminal output                │
+  │  never blocks hardware or display                               │
+  │  all rows marked ~async in TSV                                  │
+  └─────────────────────────────────────────────────────────────────┘
+
+  Shared memory between threads:
+
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  asset_registry[]    read-only after preload — no lock needed   │
+  │  display_cmd_queue   mutex — COMPUTE writes, DISPLAY reads      │
+  │  flip_signal         atomic — DISPLAY sets, HARDWARE reads      │
+  │  response_buffer     atomic — DISPLAY sets on key, COMPUTE reads│
+  │  tsv_lock            mutex — all direct TSV writes              │
+  └─────────────────────────────────────────────────────────────────┘
+
+
+────────────────────────────────────────────────────────────────────────────────
+4. ASSET PRE-LOAD SEQUENCE
+────────────────────────────────────────────────────────────────────────────────
+
+  Runs once after bytecode loads, before experiment starts.
+  The experiment cannot start until all assets are READY.
+
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  STEP 1 — SCAN BYTECODE                                         │
+  │                                                                 │
+  │  iterate all blocks → all instructions                          │
+  │  collect every unique asset name from DISP_SHOW payloads        │
+  │  collect every unique audio name from AUDIO_PLAY payloads       │
+  │  result: asset inventory, all status = PENDING                  │
+  └────────────────────────┬────────────────────────────────────────┘
+                           │
+                           ▼
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  STEP 2 — LOAD IMAGES                                           │
+  │                                                                 │
+  │  for each PENDING image:                                        │
+  │    read file from disk           (~5-50ms, once only)           │
+  │    decode PNG/JPEG to pixels     (~2-10ms, once only)           │
+  │    upload pixel buffer to VRAM   (~1-5ms, once only)            │
+  │    GPU assigns texture handle    (integer ID)                   │
+  │    store: name → texture handle                                 │
+  │    mark READY                                                   │
+  │    log to TSV: ASSET_LOADED                                     │
+  └────────────────────────┬────────────────────────────────────────┘
+                           │
+                           ▼
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  STEP 3 — LOAD AUDIO                                            │
+  │                                                                 │
+  │  for each PENDING audio:                                        │
+  │    decode WAV/OGG to audio buffer                               │
+  │    store in audio mixer                                         │
+  │    mark READY                                                   │
+  └────────────────────────┬────────────────────────────────────────┘
+                           │
+                           ▼
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  STEP 4 — INIT BUILT-IN ASSETS                                  │
+  │                                                                 │
+  │  FIXATION CROSS: pre-compute line geometry from SETTINGS        │
+  │    cross_size, cross_width, cross_colour                        │
+  │    no texture needed — rendered with GPU line primitives        │
+  │                                                                 │
+  │  BLANK: no asset — SDL clear to background colour               │
+  └────────────────────────┬────────────────────────────────────────┘
+                           │
+                           ▼
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  STEP 5 — PRELOAD CHECK                                         │
+  │                                                                 │
+  │  PRELOAD_CHECK: YES  →  any FAILED asset = abort, list missing  │
+  │  PRELOAD_CHECK: NO   →  log warnings, missing assets show blank │
+  └─────────────────────────────────────────────────────────────────┘
+
+  Runtime asset lookup (at SHOW instruction):
+
+  name → registry lookup → texture handle → GPU blit
+  cost: ~1us lookup + ~0.1ms blit
+  zero disk IO, zero decode, zero upload
+
+
+────────────────────────────────────────────────────────────────────────────────
+5. DISPLAY THREAD — FRAME LOOP
+────────────────────────────────────────────────────────────────────────────────
+
+  Runs continuously on P-CORE 1 at 60fps.
+  Each iteration is one frame budget: 16.67ms.
+
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  FRAME N                                                        │
+  │                                                                 │
+  │  1. POLL INPUT                                                  │
+  │     check SDL event queue                                       │
+  │     keypress → write to response_buffer (atomic)               │
+  │              → record key + timestamp                           │
+  │              → log INPUT_KEYDOWN to TSV                         │
+  │                                                                 │
+  │  2. FETCH COMMAND                                               │
+  │     dequeue one display command (if any pending)               │
+  │     command carries: type, asset handle, text, duration         │
+  │                                                                 │
+  │  3. RENDER                                                      │
+  │     clear framebuffer to background colour                      │
+  │     switch on command type:                                     │
+  │       IMAGE  → GPU blit texture handle to fullscreen            │
+  │       TEXT   → GPU render text centred on screen                │
+  │       CROSS  → GPU draw two lines (horizontal + vertical)       │
+  │       BLANK  → no draw (already cleared)                        │
+  │       NONE   → hold current frame or stay blank                 │
+  │                                                                 │
+  │  4. PRESENT                                                     │
+  │     submit framebuffer to display controller                    │
+  │     BLOCK until vsync signal fires                              │
+  │     ← frame appears on screen at this exact moment             │
+  │                                                                 │
+  │  5. RECORD FLIP TIMESTAMP                                       │
+  │     flip_us = QueryPerformanceCounter() immediately after       │
+  │     this is actual stimulus onset — use for ERP analysis        │
+  │     log DISP_FLIP to TSV:                                       │
+  │       flip_us, scheduled_us, offset_us, asset name             │
+  │                                                                 │
+  │  6. SIGNAL HARDWARE LANE (VSYNC_TRIGGER mode only)             │
+  │     write trigger value to flip_trigger (atomic)               │
+  │     set flip_signal = 1 (atomic)                               │
+  │     HARDWARE lane wakes within ~100us, fires TTL trigger        │
+  │                                                                 │
+  │  7. DURATION MANAGEMENT                                         │
+  │     if duration_ms set: count frames elapsed                    │
+  │     when duration reached: push DISP_HIDE command              │
+  │     log DISP_HIDE_AUTO to TSV                                   │
+  └─────────────────────────────────────────────────────────────────┘
+
+
+────────────────────────────────────────────────────────────────────────────────
+6. SYNC MODES
+────────────────────────────────────────────────────────────────────────────────
+
+  Declared in SETTINGS. Encoded in bytecode header. Read at load time.
+
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  FREE_RUNNING                                                   │
+  │  ─────────────                                                  │
+  │  Target: behavioural paradigms, general lab use                 │
+  │                                                                 │
+  │  T + 0.000ms   BAIR dispatches TRIGGER → fires immediately      │
+  │  T + 0.000ms   BAIR dispatches DISP_SHOW → GPU submit          │
+  │  T + 0.100ms   GPU renders texture                              │
+  │  T + 0~16ms    vsync fires (unknown — depends on frame phase)   │
+  │  T + 0~16ms    frame appears on screen                          │
+  │                                                                 │
+  │  Trigger leads frame by 0-16ms per trial                        │
+  │  Offset is variable but MEASURABLE with photodiode              │
+  │  Acceptable for RT paradigms                                    │
+  │  Not acceptable for sub-frame ERP analysis                      │
+  └─────────────────────────────────────────────────────────────────┘
+
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  VSYNC_TRIGGER                                                  │
+  │  ─────────────                                                  │
+  │  Target: EEG stimulus-locked paradigms                          │
+  │                                                                 │
+  │  T + 0.000ms   BAIR dispatches DISP_SHOW → GPU submit          │
+  │  T + 0.100ms   GPU renders texture to framebuffer               │
+  │  T + 16.67ms   vsync fires                                      │
+  │  T + 16.67ms   frame appears on screen ← actual onset          │
+  │  T + 16.67ms   flip_ts recorded                                 │
+  │  T + 16.67ms   flip_signal set → HARDWARE lane wakes            │
+  │  T + 16.77ms   TTL trigger fires (~100us after flip)            │
+  │                                                                 │
+  │  Frame and trigger within ~100us of each other                  │
+  │  Systematic offset from scheduled time: ~16ms (one frame)       │
+  │  Offset is CONSTANT and KNOWN — recorded in TSV every trial     │
+  │  Use flip_us as t=0 in ERP analysis, not scheduled_us           │
+  └─────────────────────────────────────────────────────────────────┘
+
+  Button / keypress simultaneous trigger path:
+
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  USER PRESSES BUTTON                                            │
+  │          │                                                      │
+  │          ├── CPU path:  HARDWARE lane → TTL trigger  (~0.1ms)  │
+  │          └── GPU path:  DISPLAY lane → blit pre-loaded          │
+  │                         texture handle (already in VRAM)        │
+  │                         → GPU renders in ~0.1ms                 │
+  │                         → flip on next vsync                    │
+  │                                                                 │
+  │  Both paths complete sub-millisecond                            │
+  │  Frame appears on next vsync (~0-16ms after button)             │
+  │  Trigger fires simultaneously with button event                 │
+  │  Pre-loading is what makes the GPU path sub-ms                  │
+  └─────────────────────────────────────────────────────────────────┘
+
+
+────────────────────────────────────────────────────────────────────────────────
+7. DISPLAY LANE INTERNALS — FULL PICTURE
+────────────────────────────────────────────────────────────────────────────────
+
+  ┌─────────────────────────────────────────────────────────────────┐
+  │                     DISPLAY LANE (P-CORE 1)                     │
+  │                                                                 │
+  │   ┌───────────────────────────────────────────────────────┐    │
+  │   │  SDL2 Window + Renderer                               │    │
+  │   │  fullscreen, vsync enabled, hardware accelerated      │    │
+  │   └───────────────────────────────────────────────────────┘    │
+  │                          │                                      │
+  │   ┌───────────────────────────────────────────────────────┐    │
+  │   │  Asset Registry                                       │    │
+  │   │                                                       │    │
+  │   │  name              type     handle    status          │    │
+  │   │  ─────────────────────────────────────────────────    │    │
+  │   │  stim.png          IMAGE    tex_7     READY           │    │
+  │   │  fixation.png      IMAGE    tex_3     READY           │    │
+  │   │  mask.png          IMAGE    tex_12    READY           │    │
+  │   │  tone.wav          AUDIO    chunk_2   READY           │    │
+  │   │  correct.wav       AUDIO    chunk_5   READY           │    │
+  │   │  CROSS (built-in)  BUILTIN  geometry  READY           │    │
+  │   └───────────────────────────────────────────────────────┘    │
+  │                          │                                      │
+  │   ┌───────────────────────────────────────────────────────┐    │
+  │   │  Display Command Queue  (mutex-protected ring buffer)  │    │
+  │   │                                                       │    │
+  │   │  COMPUTE lane pushes commands here                    │    │
+  │   │  DISPLAY thread drains one command per frame          │    │
+  │   │                                                       │    │
+  │   │  command fields:                                      │    │
+  │   │    type            IMAGE | TEXT | CROSS | BLANK       │    │
+  │   │    asset_handle    texture handle from registry        │    │
+  │   │    text            string (for TEXT type)             │    │
+  │   │    duration_ms     how long to hold                   │    │
+  │   │    scheduled_us    when BAIR dispatched this          │    │
+  │   │    coupled_trigger trigger value to fire on flip      │    │
+  │   └───────────────────────────────────────────────────────┘    │
+  │                          │                                      │
+  │   ┌───────────────────────────────────────────────────────┐    │
+  │   │  Frame Loop                                           │    │
+  │   │  poll → fetch → render → present → flip_ts → signal  │    │
+  │   └───────────────────────────────────────────────────────┘    │
+  │                          │                                      │
+  │   ┌───────────────────────────────────────────────────────┐    │
+  │   │  Flip Signal (atomic)                                 │    │
+  │   │  DISPLAY sets after present                           │    │
+  │   │  HARDWARE reads → fires TTL trigger                   │    │
+  │   └───────────────────────────────────────────────────────┘    │
+  └─────────────────────────────────────────────────────────────────┘
+
+
+────────────────────────────────────────────────────────────────────────────────
+8. OPCODE MAP — DISPLAY LANE
+────────────────────────────────────────────────────────────────────────────────
+
+  Existing opcodes (already in runtime):
+  ───────────────────────────────────────
+  OP_DISP_SHOW      0x20    show image asset for duration
+  OP_DISP_HIDE      0x21    clear screen explicitly
+  OP_DISP_SHOW_RSP  0x22    show last response as text
+  OP_AUDIO_PLAY     0x30    play audio asset
+
+  New opcodes (to be added):
+  ───────────────────────────
+  OP_DISP_TEXT      0x23    render text string centred on screen
+  OP_DISP_CROSS     0x24    render fixation cross — built-in geometry
+  OP_DISP_BLANK     0x25    fill background colour — ITI screen
+  OP_PRELOAD        0x26    asset manifest — Block 0 only, consumed at load
+  OP_DISP_VIDEO     0x27    video playback — stub v1
+  OP_INPUT_WAIT     0x28    block until keypress or timeout, measure RT
+  OP_INPUT_CHECK    0x29    validate last response against expected value
+
+  All display opcodes carry in their header:
+    priority        (from SCHEDULE or SETTINGS or opcode default)
+    deadline_ms     (from SCHEDULE or default: HP=16ms)
+    schedule_source (explicit | settings | inferred)
+    coupled_trigger (0 = none, N = fire trigger N on flip)
+
+
+────────────────────────────────────────────────────────────────────────────────
+9. RSL SYNTAX — DISPLAY COMMANDS
+────────────────────────────────────────────────────────────────────────────────
+
+  Images:
+    SHOW IMAGE 'stim.png' FOR 500ms
+    SHOW IMAGE 'stim.png' FOR 500ms TRIGGER 10
+    SHOW IMAGE 'stim.png'                        hold until HIDE
+
+  Text:
+    SHOW TEXT 'Press space to begin' FOR 2000ms
+    SHOW TEXT '+' FOR 1000ms
+
+  Fixation cross (built-in, no asset file needed):
+    SHOW CROSS FOR 1000ms
+    SHOW CROSS FOR 1000ms TRIGGER 5
+
+  Blank screen (inter-trial interval):
+    SHOW BLANK FOR 500ms
+
+  Video (stub v1 — logs event, renders blank):
+    SHOW VIDEO 'intro.mp4'
+
+  Audio:
+    PLAY SOUND 'tone.wav'
+    PLAY SOUND 'tone.wav' TRIGGER 20
+
+  Response collection:
+    WAIT FOR RESPONSE TIMEOUT 2000ms
+    WAIT FOR KEYPRESS 'space' TIMEOUT 2000ms
+    WAIT FOR KEYPRESS 'space' TIMEOUT 2000ms SAVE RT AS response_time
+
+  Hide:
+    HIDE
+
+  SETTINGS block — display keys:
+    DISPLAY_SYNC:    VSYNC_TRIGGER | FREE_RUNNING
+    DISPLAY_MODE:    FULLSCREEN | WINDOWED
+    RESOLUTION:      1920x1080 | 1280x720 | NATIVE
+    BACKGROUND:      BLACK | WHITE | GREY | #RRGGBB
+    FONT:            default | path/to/font.ttf
+    FONT_SIZE:       48
+    TEXT_COLOR:      WHITE | BLACK | #RRGGBB
+    CROSS_SIZE:      40          arm length in pixels
+    CROSS_WIDTH:     4           line width in pixels
+    PRELOAD_CHECK:   YES | NO    abort if asset missing at load
+
+
+────────────────────────────────────────────────────────────────────────────────
+10. TSV LOG — NEW DISPLAY ROWS
+────────────────────────────────────────────────────────────────────────────────
+
+  Asset loading (written during preload, before EXP_START):
+
+    ASSET_LOADED    type=IMAGE  path=stim.png   status=READY
+                    width=1920  height=1080
+    ASSET_LOADED    type=AUDIO  path=tone.wav   status=READY
+    ASSET_FAILED    type=IMAGE  path=missing.png  error=file_not_found
+
+  Stimulus events (written from DISPLAY thread via tsv_log, timing-accurate):
+
+    DISP_SHOW       asset=stim.png  duration_ms=500  pri=RTP
+                    deadline_ms=2   src=explicit
+
+    DISP_FLIP       asset=stim.png  flip_us=1212978503481
+                    scheduled_us=1212978503297  offset_us=184
+                    ← flip_us is actual stimulus onset for ERP analysis
+                    ← offset_us is latency from dispatch to screen
+
+    DISP_HIDE_AUTO  asset=stim.png  after_ms=500
+
+    DISP_TEXT       text="Press space"  duration_ms=2000  pri=HP
+    DISP_CROSS      duration_ms=1000   coupled_trigger=5  pri=RTP
+    DISP_BLANK      duration_ms=500    pri=HP
+
+  Input events (written from DISPLAY thread, timing-accurate):
+
+    INPUT_KEYDOWN   key=space  timestamp=1212978503500
+    INPUT_RESPONSE  key=space  rt_us=206  saved_as=response_time
+    INPUT_TIMEOUT   event=keypress  timeout_ms=2000
+
+  Coupled trigger (written from HARDWARE thread after flip signal):
+
+    FLIP_TRIGGER    trigger_value=10
+                    flip_us=1212978503481
+                    trigger_us=1212978503568
+                    offset_us=87
+                    ← offset between frame appearance and trigger fire
+
+
+────────────────────────────────────────────────────────────────────────────────
+11. FILE STRUCTURE
+────────────────────────────────────────────────────────────────────────────────
+
+  redslang_compiler.py     existing — add display syntax to Layer 1 + BAIR
+  redslang_runtime.c       existing — add SDL2 display lane integration
+  redslang_display.h       NEW      — display thread, frame loop, flip callback
+  redslang_assets.h        NEW      — asset registry + preload sequence
+  redslang_input.h         NEW      — keyboard + button box response collection
+  redslang_audio.h         NEW      — SDL2_mixer audio management
+  redslang_builtin.h       NEW      — fixation cross geometry, blank fill
+
+  Dependencies:
+    SDL2          window, renderer, vsync, input events
+    SDL2_image    PNG / JPEG / BMP decode
+    SDL2_ttf      text rendering
+    SDL2_mixer    audio playback
+
+  Conditional compilation:
+    bytecode header carries has_display flag
+    if has_display = 0 → SDL2 never initialised
+    existing experiments run without SDL2 installed
+
+
+────────────────────────────────────────────────────────────────────────────────
+12. IMPLEMENTATION ORDER
+────────────────────────────────────────────────────────────────────────────────
+
+  Phase 1 — Compiler
+    add display syntax to AWIP Layer 1
+    add display opcodes to BAIR opcode table
+    add pre-load pass — scan bytecode, build PRELOAD_MANIFEST Block 0
+    add coupled trigger detection (SHOW ... TRIGGER N → flag in payload)
+    add bytecode header flags: has_display, sync_mode
+
+  Phase 2 — Runtime core
+    SDL2 conditional init (only if has_display flag set)
+    asset registry data structure
+    preload sequence (steps 1-5 from Section 4)
+    display command queue (ring buffer, mutex-protected)
+
+  Phase 3 — Display thread
+    frame loop skeleton on P-CORE 1
+    SDL_RenderPresent + flip timestamp capture
+    IMAGE command — texture blit
+    TEXT command — TTF text render
+    CROSS command — built-in geometry render
+    BLANK command — clear to background
+
+  Phase 4 — Sync and triggers
+    FREE_RUNNING mode — trigger fires on dispatch
+    VSYNC_TRIGGER mode — trigger fires from flip callback
+    DISP_FLIP row in TSV with flip_us and offset_us
+
+  Phase 5 — Input
+    SDL event keyboard handler
+    OP_INPUT_WAIT — block until key or timeout
+    RT measurement — timestamp delta, save to variable
+    OP_INPUT_CHECK — validate response
+
+  Phase 6 — Audio
+    SDL2_mixer init
+    OP_AUDIO_PLAY
+    coupled trigger for audio onset
+
+  Phase 7 — Testing
+    display_test.rsl     basic image + text + cross + blank
+    timing_test.rsl      photodiode validation for VSYNC_TRIGGER
+    response_test.rsl    RT collection accuracy
+    full_paradigm.rsl    complete EEG stimulus paradigm end to end
+
+
+────────────────────────────────────────────────────────────────────────────────
+13. OPEN QUESTIONS
+────────────────────────────────────────────────────────────────────────────────
+
+  Q1  DISPLAY_SYNC default for v1
+      FREE_RUNNING (simpler, build first) or VSYNC_TRIGGER (EEG-grade)?
+
+  Q2  Text rendering scope for v1
+      SDL2_ttf with bundled font, or fixation cross only?
+
+  Q3  Response collection v1 scope
+      Keyboard only, or also serial button box?
+      Serial button box is just a serial read on the HARDWARE lane.
+
+  Q4  Video playback
+      SDL2 cannot decode video natively (needs ffmpeg or libvlc)
+      Stub in v1 or skip entirely?
+
+  Q5  Multi-monitor
+      Which display gets the experiment window?
+      Add DISPLAY_INDEX: 0 | 1 | 2 to SETTINGS?
+
+  Q6  Barrier inheritance bug (EC-07 from edge case test)
+      BARRIER nodes inside RTP tasks show src=inferred not src=explicit
+      Fix this before or after display implementation?
+
+
+================================================================================
+  END OF DOCUMENT
+================================================================================

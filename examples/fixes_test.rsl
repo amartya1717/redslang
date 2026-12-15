@@ -1,0 +1,61 @@
+# fixes_test.rsl — verifies: us deadlines, multi-operator RPN expressions, real
+# parallel 'and', barrier inheriting SCHEDULE, SETTINGS validation, priority checks.
+# Expected (see run_tests.py): 0 violations; x=22 y=-3 z=2.5; PAR_JOIN present.
+
+RUN_EXP:
+
+  SETTINGS
+    DEFAULT_PRIORITY: HP
+    LOG_RESOLUTION: MICROSECOND
+    DISPLAY_MODE: STANDARD
+    BOGUS_KEY: whatever
+  ENDSETTINGS
+
+  Set a to 4
+  Set b to 3
+  Set c to 2
+  Set total to 0
+  RUN MathTask
+  RUN SubMs
+  RUN ParallelRtp
+  RUN LpCallsHp
+  RUN Export
+ENDRUN_EXP
+
+TASK MathTask:
+  Set x to a * b + c * 5
+  Set y to c - a + 1 - 2
+  Set z to (a + b + c - 4) / 2
+  Set w to -a * 2
+  Set total to x + y + z + w
+  Log x, y, z, w, total
+ENDTASK
+
+# 500 microsecond deadline — used to become 0ms (= unchecked)
+TASK SubMs:
+  SCHEDULE(RTP, 500us)
+  Send trigger 5
+  Send trigger 6
+ENDTASK
+
+TASK ParallelRtp:
+  SCHEDULE(RTP, 2ms)
+  Show image 'a.png' for 200ms and Start device 'pump1' WITH volume: 1ml
+  Wait 50ms
+  Stop device 'pump1'
+ENDTASK
+
+# trigger demoted to LP -> compile-time warning; RTP caller of LP callee -> inversion warning
+TASK LowTrigger:
+  SCHEDULE(LP, 100ms)
+  Send trigger 9
+ENDTASK
+
+TASK LpCallsHp:
+  SCHEDULE(RTP, 2ms)
+  RUN LowTrigger
+ENDTASK
+
+TASK Export:
+  Export as CSV to 'fixes_results.csv'
+ENDTASK

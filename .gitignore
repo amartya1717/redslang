@@ -1,0 +1,14 @@
+# build outputs
+*.rslc
+*.exe
+redslang
+build/
+dist/
+*.spec
+__pycache__/
+
+# run outputs
+redslang_log*.tsv
+*.csv
+*.csv.old-*
+*.awip.json

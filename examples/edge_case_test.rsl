@@ -1,0 +1,250 @@
+
+# edge_case_test.rsl
+# Complex scheduling edge case stress test.
+#
+# Edge cases covered:
+#   EC-01  SCHEDULE(RTP) task containing LOG/EXPORT — forces IO ops to REALTIME
+#          Expected: deadline violations logged (LOG/EXPORT cost ~50-200ms vs 2ms deadline)
+#
+#   EC-02  SCHEDULE(LP) task containing SEND TRIGGER — dangerous priority inversion
+#          A timing-critical op assigned LOW by explicit override
+#          Expected: SRC=explicit, TRIGGER gets LOW (compiler allows, runtime may warn)
+#
+#   EC-03  Explicit SCHEDULE(LP) beats SETTINGS DEFAULT_PRIORITY: HP
+#          Expected: LP task shows explicit, not HP from settings
+#
+#   EC-04  Nested task call — RTP task calls another task (no SCHEDULE on callee)
+#          The callee inherits nothing — its own resolver runs independently
+#          Expected: called task shows SRC=settings (HP from SETTINGS)
+#
+#   EC-05  REPEAT UNTIL loop inside SCHEDULE(RTP) task
+#          Loop control nodes (repeat_until, repeat_until_end) get REALTIME
+#          Expected: all nodes including loop constructs show REALTIME
+#
+#   EC-06  FOR EACH loop inside SCHEDULE(LP) task
+#          Expected: all loop body nodes get LOW
+#
+#   EC-07  Parallel 'and' dispatch inside SCHEDULE(RTP) task
+#          Both branches of and + barrier get REALTIME
+#          Expected: barrier nodes show REALTIME
+#
+#   EC-08  Variable written in LP task, read in RTP task
+#          Cross-priority data dependency — no compile error expected
+#          Expected: SET in LP shows LOW, consumer in RTP shows REALTIME
+#
+#   EC-09  SCHEDULE(HP, 16ms) — frame-accurate display task
+#          All ops get HP with 16ms deadline (one vsync frame)
+#
+#   EC-10  Task with only compute and no SCHEDULE in HP-default experiment
+#          Expected: all nodes NORMAL (opcode class wins against HP for COMPUTE ops)
+#          Wait — with SETTINGS HP, everything becomes HP. Verify this.
+
+RUN_EXP:
+
+  SETTINGS
+    DEFAULT_PRIORITY: HP
+    LOG_RESOLUTION: MICROSECOND
+    DISPLAY_MODE: STANDARD
+  ENDSETTINGS
+
+  # Global variables — cross-priority data shared between tasks
+  Set subject_id to EC_TEST
+  Set trial_num to 0
+  Set eeg_baseline to 0
+  Set lp_computed_value to 0
+  Set rtp_needs_lp_data to 0
+  Set loop_counter to 0
+  Set condition_met to 0
+  Set calibration_done to 0
+
+  RUN Calibration
+  RUN EC01_RTP_with_IO
+  RUN EC02_LP_with_Trigger
+  RUN EC03_LP_beats_Settings
+  RUN EC04_RTP_calls_NoSchedule
+  RUN EC05_RTP_RepeatUntil
+  RUN EC06_LP_ForEach
+  RUN EC07_RTP_Parallel
+  RUN EC08_LP_Writer
+  RUN EC08_RTP_Reader
+  RUN EC09_HP_FrameSync
+  RUN EC10_NoSchedule_ComputeOnly
+  RUN FinalExport
+
+ENDRUN_EXP
+
+
+# ── Calibration — no SCHEDULE, inherits HP from SETTINGS ─────────────────────
+TASK Calibration:
+  Note "Phase: Calibration"
+  Calibrate 'eeg1'
+  Calibrate 'pump1'
+  Send trigger 1
+  Set calibration_done to 1
+  Log calibration_done
+ENDTASK
+
+
+# ── EC-01: SCHEDULE(RTP, 2ms) task with LOG and EXPORT ───────────────────────
+# Forces IO operations (cost ~50-200ms) under a 2ms REALTIME deadline.
+# This WILL generate deadline violations at runtime — that is the test.
+# Verifies: violation logging works, experiment continues after violation.
+TASK EC01_RTP_with_IO:
+  SCHEDULE(RTP, 2ms)
+  Note "EC-01: RTP task with IO ops — expect deadline violations"
+  Set trial_num to trial_num + 1
+  Send trigger 10
+  Show image 'stim_ec01.png' for 200ms
+  Wait 200ms
+  Log trial_num, eeg_baseline
+  Export as CSV to 'ec01_results.csv'
+  Send trigger 11
+ENDTASK
+
+
+# ── EC-02: SCHEDULE(LP, 500ms) task containing SEND TRIGGER ──────────────────
+# Priority inversion — a hardware sync op forced to LOW by explicit override.
+# Compiler should allow it (user's decision). Runtime: trigger fires but
+# at LP thread priority — timing not guaranteed.
+TASK EC02_LP_with_Trigger:
+  SCHEDULE(LP, 500ms)
+  Note "EC-02: LP task with TRIGGER — priority inversion"
+  Log trial_num
+  Send trigger 20
+  Log eeg_baseline
+ENDTASK
+
+
+# ── EC-03: SCHEDULE(LP) beats SETTINGS HP default ────────────────────────────
+# SETTINGS says HP. This task says LP. Explicit wins.
+TASK EC03_LP_beats_Settings:
+  SCHEDULE(LP, 200ms)
+  Note "EC-03: LP explicit beats HP from SETTINGS"
+  Set lp_computed_value to trial_num + 100
+  Log lp_computed_value
+  Export as CSV to 'ec03_results.csv'
+ENDTASK
+
+
+# ── EC-04 Caller: RTP task that calls a task with no SCHEDULE ────────────────
+# The called task (EC04_NoSchedule_Callee) has no SCHEDULE().
+# It resolves independently: SETTINGS HP applies to its nodes.
+# The caller being RTP does NOT propagate into the callee.
+TASK EC04_RTP_calls_NoSchedule:
+  SCHEDULE(RTP, 2ms)
+  Note "EC-04 caller: RTP"
+  Send trigger 40
+  RUN EC04_NoSchedule_Callee
+  Send trigger 41
+ENDTASK
+
+TASK EC04_NoSchedule_Callee:
+  Note "EC-04 callee: no SCHEDULE — should be HP from SETTINGS"
+  Set trial_num to trial_num + 1
+  Show image 'callee_stim.png' for 300ms
+  Log trial_num
+ENDTASK
+
+
+# ── EC-05: SCHEDULE(RTP, 2ms) with REPEAT UNTIL loop ────────────────────────
+# Loop control constructs (repeat_until, repeat_until_end) and all body
+# instructions get REALTIME. Tests loop construct nodes under RTP.
+TASK EC05_RTP_RepeatUntil:
+  SCHEDULE(RTP, 2ms)
+  Note "EC-05: REPEAT UNTIL inside RTP task"
+  Set loop_counter to 0
+  Set condition_met to 0
+  REPEAT UNTIL condition_met IS 1
+    Set loop_counter to loop_counter + 1
+    Send trigger 50
+    Set condition_met to 1
+  ENDREPEAT
+  Log loop_counter
+ENDTASK
+
+
+# ── EC-06: SCHEDULE(LP, 1s) with FOR EACH loop ───────────────────────────────
+# FOR EACH body nodes all get LOW priority with 1s deadline.
+# Tests iterator construct under LP.
+TASK EC06_LP_ForEach:
+  SCHEDULE(LP, 1s)
+  Note "EC-06: FOR EACH inside LP task"
+  FOR EACH condition IN [baseline, stimulus, washout]
+    Log loop_counter
+  ENDFOR
+  Export as CSV to 'ec06_results.csv'
+ENDTASK
+
+
+# ── EC-07: SCHEDULE(RTP, 2ms) with parallel 'and' dispatch ──────────────────
+# 'and' creates a parallel group + barrier node.
+# Both action nodes and the barrier should be REALTIME.
+TASK EC07_RTP_Parallel:
+  SCHEDULE(RTP, 2ms)
+  Note "EC-07: parallel and-dispatch inside RTP"
+  Send trigger 70
+  Show image 'stim_ec07.png' for 500ms and Start device 'pump1' WITH volume: 1ml
+  Wait 500ms
+  Stop device 'pump1'
+  Send trigger 71
+ENDTASK
+
+
+# ── EC-08 Writer: LP task writes a variable ──────────────────────────────────
+# lp_computed_value is written here under LOW priority.
+# EC08_RTP_Reader will consume it under REALTIME.
+# Tests cross-priority data dependency — no error, just a design risk.
+TASK EC08_LP_Writer:
+  SCHEDULE(LP, 500ms)
+  Note "EC-08 writer: LP writes lp_computed_value"
+  Set lp_computed_value to trial_num + 999
+  Log lp_computed_value
+ENDTASK
+
+# ── EC-08 Reader: RTP task reads variable written by LP task ─────────────────
+TASK EC08_RTP_Reader:
+  SCHEDULE(RTP, 2ms)
+  Note "EC-08 reader: RTP reads lp_computed_value written by LP"
+  Set rtp_needs_lp_data to lp_computed_value + 1
+  Send trigger 80
+  Log rtp_needs_lp_data
+ENDTASK
+
+
+# ── EC-09: SCHEDULE(HP, 16ms) — frame-accurate display task ──────────────────
+# All ops get HIGH priority with 16ms deadline (one vsync frame).
+# Show, Wait, Trigger all at HP — typical display paradigm.
+TASK EC09_HP_FrameSync:
+  SCHEDULE(HP, 16ms)
+  Note "EC-09: HP frame-sync task"
+  Show image 'frame_stim.png' for 500ms
+  Send trigger 90
+  Wait 500ms
+  Measure from 'eeg1' save as eeg_baseline
+  Send trigger 91
+  Log eeg_baseline
+ENDTASK
+
+
+# ── EC-10: No SCHEDULE, compute-only task, SETTINGS=HP ───────────────────────
+# With SETTINGS DEFAULT_PRIORITY: HP, all nodes get HP from settings resolver.
+# No display, no hardware — pure compute.
+# Verifies: SETTINGS HP applies even to compute-only tasks.
+TASK EC10_NoSchedule_ComputeOnly:
+  Note "EC-10: no SCHEDULE, compute-only — should be HP from SETTINGS"
+  Set trial_num to trial_num + 1
+  Set eeg_baseline to eeg_baseline + 1
+  Set loop_counter to loop_counter + trial_num
+  IF trial_num IS 1 THEN
+    Set condition_met to 1
+  ENDIF
+ENDTASK
+
+
+# ── Final export — LP, cleans up ─────────────────────────────────────────────
+TASK FinalExport:
+  SCHEDULE(LP, 2s)
+  Note "FinalExport: LP cleanup and full data export"
+  Log subject_id, trial_num, eeg_baseline, lp_computed_value, rtp_needs_lp_data
+  Export as CSV to 'edge_case_results.csv'
+ENDTASK
