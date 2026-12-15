@@ -18,7 +18,7 @@ preferred-citation:
       affiliation: "University of Sydney"
   title: "Abstraction-Weighted Intention Parsing (AWIP): A Language-Agnostic Semantic-First Parsing Framework with the Development of RedSlang"
   year: 2026
-  doi: "10.5281/zenodo.25242557"
+  doi: 10.5281/zenodo.25242557
   notes: "Preprint, version 4"
 repository-code: "https://github.com/amartya1717/redslang"
 abstract: >-
