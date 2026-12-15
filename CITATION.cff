@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata below."
+title: "RedSlang: a language and toolchain for empirical experiment control"
+type: software
+authors:
+  - family-names: Bhushan
+    given-names: Amartya
+    affiliation: "University of Sydney"
+version: "1.1.1"
+date-released: "2026-12-16"
+license: MIT
+repository-code: "https://github.com/amartya1717/redslang"
+abstract: >-
+  RedSlang is a keyword-delimited language for describing experiment protocols,
+  with a compiler front-end built on Abstraction-Weighted Intention Parsing
+  (AWIP), a typed intermediate representation (BAIR), a bytecode format (.rslc)
+  and a native runtime that checks onset-latency deadlines and logs events with
+  microsecond timestamps. The runtime records and checks timing contracts; it
+  does not guarantee real-time behaviour, and it has not been validated on
+  hardware.
+keywords:
+  - domain-specific language
+  - experiment control
+  - compiler
+  - neuroscience
+  - EEG
