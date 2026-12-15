@@ -12,3 +12,7 @@ redslang_log*.tsv
 *.csv
 *.csv.old-*
 *.awip.json
+
+build/
+dist/
+*.spec
