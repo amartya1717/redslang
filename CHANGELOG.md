@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1 (bytecode 1.1)
+- Compiler: one-line errors for a missing, non-`.rsl` or unreadable source file; `--dis` checks its argument.
+- Compiler: added `--help` and `--version`.
+- Compiler: the output path no longer comes from a string replace, so a non-`.rsl` input can't be overwritten by bytecode.
+- No bytecode or runtime changes.
+
 ## 1.1.0 (bytecode 1.1)
 - Deadlines now measure onset latency (dispatch to action start), not hold duration; one check per instruction.
 - Deadlines stored in microseconds (u32); `SCHEDULE(RTP, 500us)` is exact.

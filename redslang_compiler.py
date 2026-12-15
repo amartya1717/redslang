@@ -1795,7 +1795,7 @@ BAIR_TO_OPCODE: Dict[str, int] = {
 MAGIC   = b"RSLC"
 VERSION_MAJOR, VERSION_MINOR = 1, 1
 VERSION = struct.pack(">HH", VERSION_MAJOR, VERSION_MINOR)
-COMPILER_VERSION = "1.1.0"
+COMPILER_VERSION = "1.1.1"
 BYTECODE_HEADER_FMT = ">BBBIB"   # opcode lane pri deadline_us(u32) src  = 8 bytes
 BYTECODE_HEADER_LEN = 8
 
@@ -2010,13 +2010,22 @@ if __name__ == "__main__":
     if not sys.stdout.isatty():
         try: sys.stdout.reconfigure(encoding="utf-8")
         except Exception: pass
-    if len(sys.argv) < 2:
-        print("usage: python3 redslang_bytecode.py <file.rsl>")
-        print("       python3 redslang_bytecode.py --dis <file.rslc>")
-        sys.exit(1)
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+        print("usage: redslang_compiler <file.rsl>")
+        print("       redslang_compiler --dis <file.rslc>")
+        print("       redslang_compiler --version")
+        sys.exit(0 if len(sys.argv) >= 2 else 1)
+
+    if sys.argv[1] == "--version":
+        print(f"RedSlang compiler v{COMPILER_VERSION}  (bytecode {VERSION_MAJOR}.{VERSION_MINOR})")
+        sys.exit(0)
 
     if sys.argv[1] == "--dis":
         # Disassemble mode
+        if len(sys.argv) < 3:
+            print("error: --dis needs a .rslc file"); sys.exit(1)
+        if not os.path.isfile(sys.argv[2]):
+            print(f"error: file not found: {sys.argv[2]}"); sys.exit(1)
         d = Disassembler()
         d.disassemble(sys.argv[2])
     else:
@@ -2026,8 +2035,17 @@ if __name__ == "__main__":
 
 
         rsl_path = sys.argv[1]
-        with open(rsl_path, "r", encoding="utf-8") as f:
-            lines = f.readlines()
+        if not rsl_path.lower().endswith(".rsl"):
+            print(f"error: expected a .rsl source file, got: {rsl_path}"); sys.exit(1)
+        if not os.path.isfile(rsl_path):
+            print(f"error: file not found: {rsl_path}"); sys.exit(1)
+        try:
+            with open(rsl_path, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+        except UnicodeDecodeError:
+            print(f"error: {rsl_path} is not valid UTF-8 text"); sys.exit(1)
+        except OSError as e:
+            print(f"error: cannot read {rsl_path}: {e.strerror}"); sys.exit(1)
 
         print(f"RedSlang compiler v{COMPILER_VERSION}  (bytecode {VERSION_MAJOR}.{VERSION_MINOR})")
         print(f"[1] Layer 1 — detecting units")
@@ -2051,7 +2069,7 @@ if __name__ == "__main__":
                 print(f"    ⚠  {w}")
 
         print(f"[3] Emitting bytecode")
-        out_path = rsl_path.replace(".rsl", ".rslc")
+        out_path = os.path.splitext(rsl_path)[0] + ".rslc"
         emitter  = BytecodeEmitter()
         size     = emitter.emit(program, out_path)
         print(f"    Written: {out_path}  ({size} bytes)")
