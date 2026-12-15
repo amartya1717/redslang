@@ -10,6 +10,16 @@ version: "1.1.1"
 date-released: "2026-12-16"
 license: MIT
 doi: 10.5281/zenodo.25242226
+preferred-citation:
+  type: article
+  authors:
+    - family-names: Bhushan
+      given-names: Amartya
+      affiliation: "University of Sydney"
+  title: "Abstraction-Weighted Intention Parsing (AWIP): A Language-Agnostic Semantic-First Parsing Framework with the Development of RedSlang"
+  year: 2026
+  doi: "<paper-doi>"
+  notes: "Preprint, version 4"
 repository-code: "https://github.com/amartya1717/redslang"
 abstract: >-
   RedSlang is a keyword-delimited language for describing experiment protocols,

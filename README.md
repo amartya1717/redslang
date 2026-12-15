@@ -2,6 +2,8 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25242226.svg)](https://doi.org/10.5281/zenodo.25242226)
 
+Paper: [AWIP v4 preprint](https://doi.org/<paper-doi>) · Software: [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25242226.svg)](https://doi.org/10.5281/zenodo.25242226)
+
 **A research-orchestration language for reproducible lab experiments.**
 Write an experiment as a readable protocol, compile it to bytecode, and run it with a
 scheduler that checks timing contracts and records every event with microsecond timestamps.
