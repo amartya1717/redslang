@@ -401,7 +401,7 @@ state which platform you tested on. Timing-related changes should include the TS
 
 ## License
 
-*(Choose a license, for example MIT or Apache-2.0, and add a `LICENSE` file.)*
+MIT
 
 ## Acknowledgements
 
