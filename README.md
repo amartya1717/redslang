@@ -401,8 +401,7 @@ state which platform you tested on. Timing-related changes should include the TS
 
 ## License
 
-MIT
-
+MIT. See [LICENSE](LICENSE).
 ## Acknowledgements
 
 Built at the intersection of neuroscience, software and hardware for research use.
