@@ -1,0 +1,39 @@
+# RedSlang v1 — Simple Math Test
+# No hardware, no devices
+# Just basic arithmetic and print to terminal
+
+Set a TO 10
+Set b TO 5
+Set result TO 0
+
+RUN_EXP:
+        # Addition
+        Set result TO a + b
+        Print "Addition:"
+        Print result
+
+        then
+
+        # Subtraction
+        Set result TO a - b
+        Print "Subtraction:"
+        Print result
+
+        then
+
+        # Multiplication
+        Set result TO a * b
+        Print "Multiplication:"
+        Print result
+
+        then
+
+        # Division
+        Set result TO a / b
+        Print "Division:"
+        Print result
+
+        then
+
+        Print "Done"
+ENDRUN_EXP

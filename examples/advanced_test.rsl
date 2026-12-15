@@ -1,0 +1,143 @@
+# RedSlang v1 - Advanced Logic Test
+# Tests: nested loops, task chaining, FOR EACH, shared variables, chain math
+
+# ── Global Variables ──────────────────────────────────────────
+Set subject_name TO "Amartya"
+Set block_num TO 0
+Set trial_num TO 0
+Set total_correct TO 0
+Set total_wrong TO 0
+Set total_score TO 0
+Set bonus TO 0
+Set final_score TO 0
+Set passing_score TO 60
+
+# ── Task: Single Trial ────────────────────────────────────────
+TASK RunTrial:
+        Set trial_num TO trial_num + 1
+        Print "  Trial:"
+        Print trial_num
+        then
+        If trial_num IS 1 THEN
+                Set response TO "hit"
+        ELSE
+                Set response TO "miss"
+        ENDIF
+        then
+        If response IS hit THEN
+                Set total_correct TO total_correct + 1
+                Print "  Result: Correct"
+        ELSE
+                Set total_wrong TO total_wrong + 1
+                Print "  Result: Wrong"
+        ENDIF
+ENDTASK RunTrial
+
+# ── Task: Run a Block of 3 Trials ────────────────────────────
+TASK RunBlock:
+        Set block_num TO block_num + 1
+        Print "---------------------"
+        Print "Block:"
+        Print block_num
+        Print "---------------------"
+        then
+        REPEAT 3 TIMES
+                RUN RunTrial
+        ENDREPEAT
+        then
+        Print "Block complete"
+ENDTASK RunBlock
+
+# ── Task: Calculate Score ─────────────────────────────────────
+TASK CalcScore:
+        Set total_score TO total_correct * 20
+        then
+        If total_correct IS above 5 THEN
+                Set bonus TO total_correct * 5
+        ELSE
+                Set bonus TO 0
+        ENDIF
+        then
+        Set final_score TO total_score + bonus
+        then
+        Print "Base score:"
+        Print total_score
+        Print "Bonus:"
+        Print bonus
+        Print "Final score:"
+        Print final_score
+ENDTASK CalcScore
+
+# ── Task: Print Full Report ───────────────────────────────────
+TASK PrintReport:
+        Print "====================="
+        Print "FULL REPORT"
+        Print "====================="
+        then
+        Print "Subject:"
+        Print subject_name
+        then
+        Print "Blocks completed:"
+        Print block_num
+        then
+        Print "Total trials:"
+        Print trial_num
+        then
+        Print "Correct:"
+        Print total_correct
+        then
+        Print "Wrong:"
+        Print total_wrong
+        then
+        RUN CalcScore
+        then
+        If final_score IS above passing_score THEN
+                Print "PASSED"
+        ELSE
+                Print "FAILED"
+        ENDIF
+ENDTASK PrintReport
+
+# ── Task: Condition Block ─────────────────────────────────────
+TASK ConditionBlock:
+        Print "Condition:"
+        Print current_condition
+        then
+        Set trial_num TO 0
+        then
+        REPEAT 2 TIMES
+                RUN RunTrial
+        ENDREPEAT
+        then
+        Print "Condition done"
+ENDTASK ConditionBlock
+
+# ── Experiment ────────────────────────────────────────────────
+RUN_EXP:
+        Print "============================="
+        Print "EXPERIMENT START"
+        Print "Subject:"
+        Print subject_name
+        Print "============================="
+
+        # Nested loop - 3 blocks of 3 trials each = 9 trials
+        REPEAT 3 TIMES
+                RUN RunBlock
+        ENDREPEAT
+
+        # FOR EACH over conditions
+        Print "============================="
+        Print "CONDITION PHASE"
+        Print "============================="
+
+        FOR EACH current_condition IN [low, medium, high]
+                RUN ConditionBlock
+        ENDFOR
+
+        # Final report - tasks calling each other
+        RUN PrintReport
+
+        Print "============================="
+        Print "EXPERIMENT COMPLETE"
+        Print "============================="
+ENDRUN_EXP

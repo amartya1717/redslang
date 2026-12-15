@@ -1,0 +1,78 @@
+# RedSlang v1 - Complex Logic Test
+# No hardware - pure logic, variables, conditions, loops
+
+Set subject_name TO "Amartya"
+Set total_trials TO 5
+Set correct_count TO 0
+Set wrong_count TO 0
+Set trial_num TO 0
+Set score TO 0
+Set passing_score TO 3
+
+TASK RunTrial:
+        Set trial_num TO trial_num + 1
+        Print "---------------------"
+        Print "Trial:"
+        Print trial_num
+        then
+        If trial_num IS 1 THEN
+                Set response TO "hit"
+                Print "Response: hit"
+        ELSE
+                Set response TO "miss"
+                Print "Response: miss"
+        ENDIF
+        then
+        If response IS hit THEN
+                Set correct_count TO correct_count + 1
+                Print "Result: Correct"
+        ELSE
+                Set wrong_count TO wrong_count + 1
+                Print "Result: Wrong"
+        ENDIF
+ENDTASK RunTrial
+
+TASK PrintSummary:
+        Print "====================="
+        Print "EXPERIMENT SUMMARY"
+        Print "====================="
+        then
+        Print "Subject:"
+        Print subject_name
+        then
+        Print "Total Trials:"
+        Print total_trials
+        then
+        Print "Correct:"
+        Print correct_count
+        then
+        Print "Wrong:"
+        Print wrong_count
+        then
+        Set score TO correct_count * 20
+        Print "Score (out of 100):"
+        Print score
+ENDTASK PrintSummary
+
+TASK CheckResult:
+        If correct_count IS above passing_score THEN
+                Print "PASSED"
+        ELSE
+                Print "FAILED"
+        ENDIF
+ENDTASK CheckResult
+
+RUN_EXP:
+        Print "Starting experiment for:"
+        Print subject_name
+
+        REPEAT 5 TIMES
+                RUN RunTrial
+        ENDREPEAT
+
+        RUN PrintSummary
+
+        RUN CheckResult
+
+        Print "Experiment complete"
+ENDRUN_EXP
