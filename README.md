@@ -2,13 +2,6 @@
 
 # RedSlang
 
-$logo = @'
-<p align="center"><img src="docs/redslang-logo.png" width="420" alt="RedSlang"></p>
-
-'@
-$readme = [IO.File]::ReadAllText("$PWD\README.md")
-[IO.File]::WriteAllText("$PWD\README.md", $logo + $readme, (New-Object Text.UTF8Encoding $false))
-
 Paper: [AWIP v4 preprint](https://doi.org/10.5281/zenodo.25242557) · Software: [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25242226.svg)](https://doi.org/10.5281/zenodo.25242226)
 
 **A research-orchestration language for reproducible lab experiments.**
