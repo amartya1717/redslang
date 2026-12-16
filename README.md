@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/redslang-logo.png" width="420" alt="RedSlang"></p>
+
 # RedSlang
 
 $logo = @'
